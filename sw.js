@@ -1,4 +1,4 @@
-const CACHE_NAME = 'noterecall-pwa-v3.2';
+const CACHE_NAME = 'noterecall-pwa-v3.3';
 const ASSETS_TO_CACHE = [
   './',
   'index.html',

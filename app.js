@@ -713,14 +713,19 @@
     if (li && list) {
       const clonedList = list.cloneNode(false);
       const allItems = Array.from(list.querySelectorAll('li'));
-      const targetIdx = allItems.indexOf(li);
+      const targetItemIndices = allItems
+        .map((item, idx) => (item.querySelector('.cloze-target') ? idx : -1))
+        .filter(idx => idx !== -1);
+      const minTargetIdx = targetItemIndices.length > 0 ? Math.min(...targetItemIndices) : allItems.indexOf(li);
+      const maxTargetIdx = targetItemIndices.length > 0 ? Math.max(...targetItemIndices) : minTargetIdx;
 
-      const startIdx = Math.max(0, targetIdx - 1);
-      const endIdx = Math.min(allItems.length - 1, targetIdx + 1);
+      const startIdx = Math.max(0, minTargetIdx - 1);
+      const endIdx = Math.min(allItems.length - 1, maxTargetIdx + 1);
+      const targetIdxSet = new Set(targetItemIndices);
 
       for (let i = startIdx; i <= endIdx; i++) {
         const clonedItem = allItems[i].cloneNode(true);
-        if (i === targetIdx) {
+        if (targetIdxSet.has(i)) {
           clonedItem.classList.add('spotlight-target');
         } else {
           clonedItem.classList.add('spotlight-dim');
@@ -1222,7 +1227,7 @@
       return;
     }
 
-    // 2. Tapped active target cloze -> reveal immediately
+    // 2. Tapped active target cloze -> reveal that specific slot (or entire card if single/last)
     const target = e.target.closest('.cloze-target');
     if (target) {
       e.preventDefault();
@@ -1231,7 +1236,17 @@
       _singleTapTimeout = null;
       _lastCardTapTime = 0;
       if (!state.revealed) {
-        doReveal();
+        const allTargets = document.querySelectorAll('.cloze-target');
+        if (allTargets.length > 1 && target.classList.contains('cloze-hidden')) {
+          target.classList.remove('cloze-hidden');
+          target.classList.add('cloze-revealed');
+          target.innerHTML = target.getAttribute('data-orig-html') || target.getAttribute('data-orig') || target.textContent;
+          if (document.querySelectorAll('.cloze-target.cloze-hidden').length === 0) {
+            doReveal();
+          }
+        } else {
+          doReveal();
+        }
       }
       return;
     }
@@ -1260,7 +1275,15 @@
         _singleTapTimeout = null;
         if (!state.revealed) {
           enterFullscreen();
-          doReveal();
+          const hiddenTargets = document.querySelectorAll('.cloze-target.cloze-hidden');
+          if (hiddenTargets.length > 1) {
+            const nextEl = hiddenTargets[0];
+            nextEl.classList.remove('cloze-hidden');
+            nextEl.classList.add('cloze-revealed');
+            nextEl.innerHTML = nextEl.getAttribute('data-orig-html') || nextEl.getAttribute('data-orig') || nextEl.textContent;
+          } else {
+            doReveal();
+          }
         }
       }, 250);
     } else {
@@ -1276,14 +1299,13 @@
     state.revealed = true;
     state.recallLatencySec = Math.max(0.1, (Date.now() - state.cardStartTime) / 1000);
 
-    // In-place cloze text reveal
-    const targetEl = document.querySelector('.cloze-target');
-    if (targetEl) {
+    // In-place cloze text reveal (handles single AND multi-item Progressive List Cards)
+    document.querySelectorAll('.cloze-target').forEach(targetEl => {
       targetEl.classList.remove('cloze-hidden');
       targetEl.classList.add('cloze-revealed');
       const origHtml = targetEl.getAttribute('data-orig-html') || targetEl.getAttribute('data-orig') || targetEl.textContent;
       targetEl.innerHTML = origHtml;
-    }
+    });
 
     const contentArea = document.getElementById('reviewContentArea');
     if (contentArea) contentArea.classList.add('revealed');
