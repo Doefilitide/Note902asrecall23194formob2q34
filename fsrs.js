@@ -41,10 +41,10 @@ function intervalFromStability(s, requestRetention) {
   return clamp(days, 0.0007, 36500);
 }
 
-function applyFuzz(intervalDays, cardId) {
+function applyFuzz(intervalDays, cardId, reps = 0) {
   if (intervalDays <= 2.5) return intervalDays;
   let hash = 0;
-  const str = String(cardId || '');
+  const str = `${cardId || ''}_${reps || 0}`;
   for (let i = 0; i < str.length; i++) {
     hash = (hash * 31 + str.charCodeAt(i)) & 0xffffffff;
   }
@@ -77,7 +77,7 @@ function scheduleCard(card, grade, now, options = {}) {
   const mult = multipliers[grade] || 1;
   const ret = options.requestRetention || 0.9;
   const w = getFsrsWeights(options.fsrsParameters);
-  const maxInterval = options.maxIntervalDays || 30;
+  const maxInterval = options.maxIntervalDays || 180;
   const cutoffHour = options.dayCutoffHour !== undefined ? options.dayCutoffHour : 4;
 
   function initStability(g) {
@@ -108,12 +108,16 @@ function scheduleCard(card, grade, now, options = {}) {
     return clamp(sLapse, 0.01, 36500);
   }
 
+  function nextStabilitySameDay(s, g) {
+    return clamp(s * Math.exp(w[17] * (g - 3 + w[18])), 0.01, 36500);
+  }
+
   // Handle NEW cards
   if (card.state === 'new') {
     const difficulty = initDifficulty(grade);
     const stability = initStability(grade);
     let intervalDays = intervalFromStability(stability, ret) * mult;
-    intervalDays = applyFuzz(intervalDays, card.id);
+    intervalDays = applyFuzz(intervalDays, card.id, card.reps || 0);
 
     if (grade === 1) {
       // Intra-session retry for failed card (1m)
@@ -144,15 +148,21 @@ function scheduleCard(card, grade, now, options = {}) {
   // Handle REVIEW cards
   const elapsedDays = card.lastReview ? Math.max(0, (now - card.lastReview) / 86400000) : 0;
   const r = retrievability(elapsedDays, card.stability);
+  const isSameDay = card.lastReview && elapsedDays < 1;
+  const isIntraRetry = card.intervalDays === 0;
   let stability;
   let lapses = card.lapses || 0;
 
   if (grade === 1) {
-    stability = nextStabilityFail(card.difficulty, card.stability, r);
-    lapses += 1;
+    if (isIntraRetry) {
+      stability = nextStabilitySameDay(card.stability, 1);
+    } else {
+      stability = nextStabilityFail(card.difficulty, card.stability, r);
+      lapses += 1;
+    }
     // Failed review card: intra-session retry (10m)
     return {
-      difficulty: nextDifficulty(card.difficulty, grade),
+      difficulty: isIntraRetry ? card.difficulty : nextDifficulty(card.difficulty, grade),
       stability,
       intervalDays: 0,
       due: now + (10 * 60 * 1000),
@@ -162,10 +172,12 @@ function scheduleCard(card, grade, now, options = {}) {
     };
   }
 
-  stability = nextStabilitySuccess(card.difficulty, card.stability, r, grade);
+  stability = isSameDay
+    ? nextStabilitySameDay(card.stability, grade)
+    : nextStabilitySuccess(card.difficulty, card.stability, r, grade);
   const difficulty = nextDifficulty(card.difficulty, grade);
   let intervalDays = intervalFromStability(stability, ret) * mult;
-  intervalDays = applyFuzz(intervalDays, card.id);
+  intervalDays = applyFuzz(intervalDays, card.id, card.reps || 0);
 
   const finalInterval = clamp(Math.max(1, Math.round(intervalDays)), 1, maxInterval);
   const dueTime = getCutoffTimestamp(now, finalInterval, cutoffHour);
