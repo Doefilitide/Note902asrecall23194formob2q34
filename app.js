@@ -340,7 +340,7 @@
       };
 
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 2500);
+      const timer = setTimeout(() => controller.abort(), 8000);
       const res = await fetch(getHubUrl('/api/pack/log'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -362,7 +362,7 @@
   async function fetchLatestPackFromDesktop() {
     try {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 2000);
+      const timer = setTimeout(() => controller.abort(), 8000);
       const res = await fetch(getHubUrl('/api/pack/latest'), { cache: 'no-cache', signal: controller.signal });
       clearTimeout(timer);
       if (res.ok) {
@@ -1598,7 +1598,7 @@
     let postedLive = false;
     try {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 2500);
+      const timer = setTimeout(() => controller.abort(), 8000);
       const res = await fetch(getHubUrl('/api/pack/log'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1637,7 +1637,7 @@
     if (!state.pack) return;
     try {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 2000);
+      const timer = setTimeout(() => controller.abort(), 8000);
       const res = await fetch(getHubUrl('/api/pack/reviews'), { cache: 'no-store', signal: controller.signal });
       clearTimeout(timer);
       if (!res.ok) return;
@@ -1845,6 +1845,9 @@
     if (input !== null) {
       const trimmed = input.trim().replace(/\/+$/, '');
       if (trimmed) {
+        if (window.location.protocol === 'https:' && trimmed.startsWith('http://')) {
+          showToast('⚠️ HTTPS page cannot connect to http:// IP. Use https:// (Tailscale) or open http://.../pwa directly.', 5500);
+        }
         localStorage.setItem('nr_laptop_hub_url', trimmed);
         showToast('💻 Laptop Hub saved: ' + trimmed);
         fetchLatestPackFromDesktop().then(p => {
