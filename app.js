@@ -41,6 +41,22 @@
     adaptiveMin: 5
   };
 
+  const ADAPTIVE_MODES = [
+    { id: 'momentum', label: '🔥 Momentum Wave', short: '🔥 Momentum' },
+    { id: 'listAware', label: '🧩 List-Aware', short: '🧩 Lists' },
+    { id: 'wordCountAsc', label: '📏 Word Count ↑', short: '📏 Words ↑' },
+    { id: 'wordCountDesc', label: '📐 Word Count ↓', short: '📐 Words ↓' },
+    { id: 'grouped', label: '📚 Grouped', short: '📚 Grouped' },
+    { id: 'interleaved', label: '🔀 Interleaved', short: '🔀 Interleaved' },
+    { id: 'progressive', label: '📈 Progressive', short: '📈 Progressive' },
+    { id: 'weakness', label: '🎯 Weakness-Focused', short: '🎯 Weakness' },
+    { id: 'random', label: '🎲 Randomised', short: '🎲 Random' },
+    { id: 'standard', label: '⚡ Classic Order', short: '⚡ Classic' }
+  ];
+
+  const STRUCTURE_KEYWORD_RE = /\b(classification|classifications|grading|grade|grades|stage|stages|staging|type|types|subtype|subtypes|criteria|diagnostic|features|algorithm|step|steps|protocol|management|complication|complications|indication|indications|contraindication|contraindications|etiology|causes|triad|score|scale|phase|phases|sequence|hinchey|forrest|child|pugh|nyha|killip|fontaine|lauren|borrmann|gustilo|rockall|glasgow|balthazar|ranson|curb|apgar|duke|wells|todd)\b/i;
+  const SEQ_ITEM_RE = /^\s*(grade|stage|type|class|phase|step|group|category|tier)\s*([ivx0-9a-d]+)\b|^\s*([ivx]+|\d+)[\).:\-\s]/i;
+
   // ── Hub Base URL for Universal / GitHub Pages Hosting ────────
   function getHubUrl(endpoint) {
     let hub = localStorage.getItem('nr_laptop_hub_url') || '';
@@ -247,7 +263,7 @@
     if (!navigator.onLine) return;
     try {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 2000);
+      const timer = setTimeout(() => controller.abort(), 8000);
       const res = await fetch(getHubUrl('/api/pack/meta'), { cache: 'no-store', signal: controller.signal });
       clearTimeout(timer);
       if (!res.ok) return;
@@ -625,22 +641,6 @@
   document.addEventListener('webkitfullscreenchange', updateFullscreenUI);
 
   // ── Adaptive Review & Momentum Engine ─────────────────────────
-  const ADAPTIVE_MODES = [
-    { id: 'momentum', label: '🔥 Momentum Wave', short: '🔥 Momentum' },
-    { id: 'listAware', label: '🧩 List-Aware', short: '🧩 Lists' },
-    { id: 'wordCountAsc', label: '📏 Word Count ↑', short: '📏 Words ↑' },
-    { id: 'wordCountDesc', label: '📐 Word Count ↓', short: '📐 Words ↓' },
-    { id: 'grouped', label: '📚 Grouped', short: '📚 Grouped' },
-    { id: 'interleaved', label: '🔀 Interleaved', short: '🔀 Interleaved' },
-    { id: 'progressive', label: '📈 Progressive', short: '📈 Progressive' },
-    { id: 'weakness', label: '🎯 Weakness-Focused', short: '🎯 Weakness' },
-    { id: 'random', label: '🎲 Randomised', short: '🎲 Random' },
-    { id: 'standard', label: '⚡ Classic Order', short: '⚡ Classic' }
-  ];
-
-  const STRUCTURE_KEYWORD_RE = /\b(classification|classifications|grading|grade|grades|stage|stages|staging|type|types|subtype|subtypes|criteria|diagnostic|features|algorithm|step|steps|protocol|management|complication|complications|indication|indications|contraindication|contraindications|etiology|causes|triad|score|scale|phase|phases|sequence|hinchey|forrest|child|pugh|nyha|killip|fontaine|lauren|borrmann|gustilo|rockall|glasgow|balthazar|ranson|curb|apgar|duke|wells|todd)\b/i;
-  const SEQ_ITEM_RE = /^\s*(grade|stage|type|class|phase|step|group|category|tier)\s*([ivx0-9a-d]+)\b|^\s*([ivx]+|\d+)[\).:\-\s]/i;
-
   function analyzeNoteStructures(noteContent, noteTitle) {
     const clozeMeta = new Map();
     const groups = new Map();
