@@ -551,26 +551,28 @@ body, html {
   display: flex;
   flex-direction: column;
   gap: 12px;
-  box-shadow: 0 4px 24px rgba(0,0,0,0.4);
+  box-shadow: 0 2px 12px rgba(0,0,0,0.28);
   cursor: pointer;
   -webkit-user-select: none;
   user-select: none;
   touch-action: manipulation;
-  transition: transform 0.12s ease, border-color 0.15s ease, opacity 0.15s ease;
+  contain: layout style;
+  will-change: transform, opacity;
+  transition: border-color 0.12s ease, opacity 0.12s ease;
 }
 
 .review-card-box.card-entering {
-  animation: cardButterIn 0.22s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  animation: cardButterIn 0.16s cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
 @keyframes cardButterIn {
   from {
-    opacity: 0.35;
-    transform: translateY(6px) scale(0.995);
+    opacity: 0.45;
+    transform: translate3d(0, 6px, 0);
   }
   to {
     opacity: 1;
-    transform: translateY(0) scale(1);
+    transform: translate3d(0, 0, 0);
   }
 }
 
@@ -808,8 +810,8 @@ body, html {
   right: 0;
   z-index: 1000;
   background: rgba(23, 23, 29, 0.94);
-  backdrop-filter: blur(20px);
-  -webkit-backdrop-filter: blur(20px);
+  background: rgba(15, 23, 42, 0.96);
+  border-top: 1px solid var(--border);
   border-top: 1px solid rgba(255, 255, 255, 0.08);
   padding: 10px 14px;
   padding-bottom: max(14px, env(safe-area-inset-bottom, 14px));

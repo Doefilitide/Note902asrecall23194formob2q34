@@ -21,6 +21,7 @@
     manuallyRevealed: new Set(), // Locally unmasked cloze IDs
     reviewOrder: 'folder',    // 'folder' (sequential) or 'mixed'
     adaptiveMode: localStorage.getItem('nr_pwa_adaptive_mode') || 'momentum',
+    momentumStreak: 0,
     includeConsolidatedLists: true,
     preventDuplicateListExposure: true,
     focusMode: 'isolated',    // 'isolated' (Card Focus) or 'full' (Full Note)
@@ -43,6 +44,11 @@
 
   const ADAPTIVE_MODES = [
     { id: 'momentum', label: '🔥 Momentum Wave', short: '🔥 Momentum' },
+    { id: 'fastBlitz', label: '⚡ Fast-Wins Blitz', short: '⚡ Fast Blitz' },
+    { id: 'streakEscalator', label: '🎢 Streak-Escalator', short: '🎢 Streak' },
+    { id: 'eatTheFrog', label: '🏔️ Warm-Up → Frog → Glide', short: '🏔️ Eat Frog' },
+    { id: 'sprintWaves', label: '🏃 Mini-Sprint Waves', short: '🏃 Sprints' },
+    { id: 'anchorInterleave', label: '🧠 Anchor & Interleave', short: '🧠 Anchor+Mix' },
     { id: 'listAware', label: '🧩 List-Aware', short: '🧩 Lists' },
     { id: 'wordCountAsc', label: '📏 Word Count ↑', short: '📏 Words ↑' },
     { id: 'wordCountDesc', label: '📐 Word Count ↓', short: '📐 Words ↓' },
@@ -51,7 +57,7 @@
     { id: 'progressive', label: '📈 Progressive', short: '📈 Progressive' },
     { id: 'weakness', label: '🎯 Weakness-Focused', short: '🎯 Weakness' },
     { id: 'random', label: '🎲 Randomised', short: '🎲 Random' },
-    { id: 'standard', label: '⚡ Classic Order', short: '⚡ Classic' }
+    { id: 'standard', label: '📌 Classic Order', short: '📌 Classic' }
   ];
 
   const STRUCTURE_KEYWORD_RE = /\b(classification|classifications|grading|grade|grades|stage|stages|staging|type|types|subtype|subtypes|criteria|diagnostic|features|algorithm|step|steps|protocol|management|complication|complications|indication|indications|contraindication|contraindications|etiology|causes|triad|score|scale|phase|phases|sequence|hinchey|forrest|child|pugh|nyha|killip|fontaine|lauren|borrmann|gustilo|rockall|glasgow|balthazar|ranson|curb|apgar|duke|wells|todd)\b/i;
@@ -737,10 +743,25 @@
     return { clozeMeta, groups };
   }
 
+  const noteStructureCache = new Map();
+  let lastPackIdForCache = null;
+
+  function analyzeNoteStructuresCached(noteId, noteContent, noteTitle) {
+    const pid = state.pack ? state.pack.packId : '';
+    if (pid !== lastPackIdForCache) {
+      noteStructureCache.clear();
+      lastPackIdForCache = pid;
+    }
+    const key = `${noteId}:${noteContent ? noteContent.length : 0}`;
+    if (noteStructureCache.has(key)) return noteStructureCache.get(key);
+    const res = analyzeNoteStructures(noteContent, noteTitle);
+    noteStructureCache.set(key, res);
+    return res;
+  }
+
   function analyzeAdaptiveReview(cardList) {
     const now = Date.now();
     const notesMap = (state.pack && state.pack.notes) || {};
-    const noteCache = new Map();
     const metaByCardId = new Map();
     const failCountByCard = new Map();
     for (const r of (state.reviews || [])) {
@@ -754,10 +775,7 @@
 
     for (const c of cardList) {
       const note = notesMap[c.noteId];
-      if (!noteCache.has(c.noteId)) {
-        noteCache.set(c.noteId, analyzeNoteStructures(note ? note.content : '', note ? note.title : ''));
-      }
-      const analysis = noteCache.get(c.noteId);
+      const analysis = analyzeNoteStructuresCached(c.noteId, note ? note.content : '', note ? note.title : '');
       const cMeta = analysis.clozeMeta.get(String(c.clozeNum)) || {
         answerWordCount: 1, slotCount: 1, parentHeading: (note && note.title) || 'General',
         containerKey: null, structureLabel: (note && note.title) || 'General'
@@ -904,8 +922,62 @@
         idx++;
       }
       ordered = interleaved;
-    } else if (mode === 'momentum') {
+    } else if (mode === 'momentum' || mode === 'streakEscalator') {
       ordered = buildMomentumSequence(ordered, metaByCardId);
+    } else if (mode === 'fastBlitz') {
+      ordered.sort((a, b) => {
+        const mA = getM(a), mB = getM(b);
+        const sA = mA.answerWordCount + ((a.difficulty || 0) * 0.6) + ((a.lapses || 0) * 4);
+        const sB = mB.answerWordCount + ((b.difficulty || 0) * 0.6) + ((b.lapses || 0) * 4);
+        return sA - sB;
+      });
+    } else if (mode === 'eatTheFrog') {
+      const easy = [], med = [], hard = [];
+      for (const c of ordered) {
+        const t = getM(c).momentumTier || 'medium';
+        if (t === 'easy') easy.push(c); else if (t === 'hard') hard.push(c); else med.push(c);
+      }
+      const warmup = [];
+      while (warmup.length < 5 && (easy.length > 0 || med.length > 0)) {
+        warmup.push(easy.length > 0 ? easy.shift() : med.shift());
+      }
+      ordered = [...warmup, ...hard, ...med, ...easy];
+    } else if (mode === 'sprintWaves') {
+      const easy = [], med = [], hard = [];
+      for (const c of ordered) {
+        const t = getM(c).momentumTier || 'medium';
+        if (t === 'easy') easy.push(c); else if (t === 'hard') hard.push(c); else med.push(c);
+      }
+      const sprint = [];
+      while (easy.length > 0 || med.length > 0 || hard.length > 0) {
+        for (let i = 0; i < 3 && (easy.length > 0 || med.length > 0); i++) sprint.push(easy.length > 0 ? easy.shift() : med.shift());
+        for (let i = 0; i < 7 && (med.length > 0 || easy.length > 0); i++) sprint.push(med.length > 0 ? med.shift() : easy.shift());
+        for (let i = 0; i < 3 && hard.length > 0; i++) sprint.push(hard.shift());
+        for (let i = 0; i < 2 && (easy.length > 0 || med.length > 0); i++) sprint.push(easy.length > 0 ? easy.shift() : med.shift());
+      }
+      ordered = sprint;
+    } else if (mode === 'anchorInterleave') {
+      const byTopic = new Map();
+      for (const c of ordered) {
+        const k = getM(c).topicKey;
+        if (!byTopic.has(k)) byTopic.set(k, []);
+        byTopic.get(k).push(c);
+      }
+      let bestTopicKey = null, bestScore = -Infinity;
+      for (const [k, arr] of byTopic.entries()) {
+        const easyCnt = arr.filter(x => getM(x).momentumTier === 'easy').length;
+        const sc = easyCnt * 2 + Math.min(arr.length, 12);
+        if (sc > bestScore) { bestScore = sc; bestTopicKey = k; }
+      }
+      const anchor = bestTopicKey ? (byTopic.get(bestTopicKey) || []).splice(0, 12) : [];
+      const restQueues = Array.from(byTopic.values()).filter(q => q.length > 0);
+      const interleaved = [];
+      let idx = 0;
+      while (restQueues.some(q => idx < q.length)) {
+        for (const q of restQueues) { if (idx < q.length) interleaved.push(q[idx]); }
+        idx++;
+      }
+      ordered = [...anchor, ...interleaved];
     }
 
     const wantConsolidated = options.includeConsolidatedLists !== undefined ? options.includeConsolidatedLists : (mode === 'listAware');
@@ -934,8 +1006,24 @@
     return ordered;
   }
 
-  function applyLiveMomentumBuffer(queueArr) {
-    if (state.adaptiveMode !== 'momentum' || queueArr.length < 2) return queueArr;
+  function applyLiveMomentumBuffer(queueArr, nextStreak) {
+    if (queueArr.length < 2) return queueArr;
+    if (state.adaptiveMode === 'streakEscalator') {
+      const { metaByCardId } = analyzeAdaptiveReview(queueArr.slice(0, 18));
+      const desired = nextStreak < 3 ? ['easy', 'medium'] : (nextStreak < 5 ? ['medium', 'easy'] : ['hard', 'medium', 'easy']);
+      for (const targetTier of desired) {
+        const idx = queueArr.findIndex((c, i) => !c.isConsolidatedList && i < 18 && (metaByCardId.get(c.id) || {}).momentumTier === targetTier);
+        if (idx === 0) return queueArr;
+        if (idx > 0) {
+          const next = [...queueArr];
+          const [picked] = next.splice(idx, 1);
+          next.unshift(picked);
+          return next;
+        }
+      }
+      return queueArr;
+    }
+    if (state.adaptiveMode !== 'momentum') return queueArr;
     const { metaByCardId } = analyzeAdaptiveReview(queueArr.slice(0, 12));
     const firstTier = (metaByCardId.get(queueArr[0].id) || {}).momentumTier;
     if (firstTier !== 'hard') return queueArr;
@@ -1022,6 +1110,7 @@
     }
 
     state.completedInScope = 0;
+    state.momentumStreak = 0;
 
     if (state.reviewOrder === 'folder') {
       const groupMap = new Map();
@@ -1079,7 +1168,7 @@
     state.recallLatencySec = null;
     state.manuallyRevealed = new Set();
 
-    renderReviewCard();
+    renderReviewCard(true);
     startTimerForCard();
   }
 
@@ -1347,10 +1436,11 @@
       setupClozeClickListeners();
 
       const cardBox = document.getElementById('reviewCardBox');
-      if (cardBox) {
+      if (cardBox && isNewCard) {
         cardBox.classList.remove('card-entering');
-        void cardBox.offsetWidth;
-        cardBox.classList.add('card-entering');
+        requestAnimationFrame(() => {
+          cardBox.classList.add('card-entering');
+        });
       }
 
       // In isolated card focus: stay firmly centered at top of card (zero scroll jump down)
@@ -1362,9 +1452,6 @@
           const targetEl = existingContent.querySelector('.cloze-target');
           if (targetEl) {
             smoothScrollToTarget(existingArea, targetEl);
-            targetEl.classList.remove('mode-switch-focus');
-            void targetEl.offsetWidth;
-            targetEl.classList.add('mode-switch-focus');
           }
         });
       }
@@ -1834,18 +1921,20 @@
 
     // Queue Progression
     const againGap = (state.pack.settings && state.pack.settings.againGap) || 5;
+    if (effectiveGrade >= 3) state.momentumStreak = (state.momentumStreak || 0) + 1;
+    else state.momentumStreak = 0;
 
     if (effectiveGrade === 1) {
       // Intra-session retry: re-insert after againGap cards
       state.reviewQueue.shift();
       const insertIdx = Math.min(againGap, state.reviewQueue.length);
       state.reviewQueue.splice(insertIdx, 0, card);
-      state.reviewQueue = applyLiveMomentumBuffer(state.reviewQueue);
+      state.reviewQueue = applyLiveMomentumBuffer(state.reviewQueue, state.momentumStreak);
     } else {
       // Completed successfully in this session
       state.reviewQueue.shift();
-      if (effectiveGrade === 2) {
-        state.reviewQueue = applyLiveMomentumBuffer(state.reviewQueue);
+      if (state.adaptiveMode === 'streakEscalator' || (state.adaptiveMode === 'momentum' && effectiveGrade === 2)) {
+        state.reviewQueue = applyLiveMomentumBuffer(state.reviewQueue, state.momentumStreak);
       }
       state.completedInScope++;
     }
@@ -2299,8 +2388,15 @@
   }
 
   function closeReview() {
-    exitFullscreen();
-    renderHome();
+    if (state.timerInterval) {
+      clearInterval(state.timerInterval);
+      state.timerInterval = null;
+    }
+    state.activeCard = null;
+    requestAnimationFrame(() => {
+      renderHome();
+      exitFullscreen();
+    });
   }
 
   // ── Public API for UI bindings ───────────────────────────────
