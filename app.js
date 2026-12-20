@@ -20,6 +20,9 @@
     recallLatencySec: null,   // Milliseconds elapsed to reveal
     manuallyRevealed: new Set(), // Locally unmasked cloze IDs
     reviewOrder: 'folder',    // 'folder' (sequential) or 'mixed'
+    adaptiveMode: localStorage.getItem('nr_pwa_adaptive_mode') || 'momentum',
+    includeConsolidatedLists: true,
+    preventDuplicateListExposure: true,
     focusMode: 'isolated',    // 'isolated' (Card Focus) or 'full' (Full Note)
     currentScopePath: null,   // Folder path string being studied, or null for all
     folderQueueIndex: 0,      // Index in folder-by-folder progression
@@ -486,13 +489,32 @@
           </div>
 
           <!-- Study Order Controls -->
-          <div style="display:flex; align-items:center; justify-content:space-between; margin-top: 4px;">
-            <span style="font-size: 12px; font-weight: 600; color: var(--text-secondary);">Study Mode:</span>
+          <div style="display:flex; align-items:center; justify-content:space-between; margin-top: 4px; gap:8px;">
+            <span style="font-size: 12px; font-weight: 600; color: var(--text-secondary);">Study Scope:</span>
             <div class="segmented-control">
               <button class="${state.reviewOrder === 'folder' ? 'active' : ''}" onclick="window.NoteRecallMobile.setOrder('folder')">📁 By Folder</button>
               <button class="${state.reviewOrder === 'mixed' ? 'active' : ''}" onclick="window.NoteRecallMobile.setOrder('mixed')">🔀 Mixed</button>
             </div>
           </div>
+
+          <!-- Adaptive Mode Selector & Preview Strip -->
+          <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:2px;">
+            <span style="font-size: 12px; font-weight: 600; color: var(--text-secondary);">Adaptive Mode:</span>
+            <select id="homeAdaptiveSelect" onchange="window.NoteRecallMobile.setAdaptiveMode(this.value)" style="flex:1; max-width:210px; background:var(--bg-secondary); color:var(--text-primary); border:1px solid var(--border); border-radius:8px; padding:5px 8px; font-size:12px; font-weight:600;">
+              ${ADAPTIVE_MODES.map(m => `<option value="${m.id}" ${state.adaptiveMode === m.id ? 'selected' : ''}>${m.label}</option>`).join('')}
+            </select>
+          </div>
+          ${(() => {
+            const pendingCards = state.pack.cards.filter(c => !reviewedSet.has(c.id));
+            if (pendingCards.length === 0) return '';
+            const a = analyzeAdaptiveReview(pendingCards);
+            return `<div style="font-size:11px; color:var(--text-secondary); background:var(--bg-secondary); border:1px solid var(--border); border-radius:8px; padding:6px 10px; display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+              <span>📝 <b>${a.stats.individualCount}</b> clozes</span>
+              <span>· 📚 <b>${a.stats.groupedConceptsCount}</b> concepts</span>
+              <span>· 🧩 <b>${a.stats.consolidatedListsCount}</b> lists</span>
+              <span style="margin-left:auto; opacity:0.85;">E:${a.stats.easyCount} M:${a.stats.mediumCount} H:${a.stats.hardCount}</span>
+            </div>`;
+          })()}
 
           <!-- Review All Due Button -->
           ${remainingCount > 0 ? `
@@ -602,6 +624,383 @@
   document.addEventListener('fullscreenchange', updateFullscreenUI);
   document.addEventListener('webkitfullscreenchange', updateFullscreenUI);
 
+  // ── Adaptive Review & Momentum Engine ─────────────────────────
+  const ADAPTIVE_MODES = [
+    { id: 'momentum', label: '🔥 Momentum Wave', short: '🔥 Momentum' },
+    { id: 'listAware', label: '🧩 List-Aware', short: '🧩 Lists' },
+    { id: 'wordCountAsc', label: '📏 Word Count ↑', short: '📏 Words ↑' },
+    { id: 'wordCountDesc', label: '📐 Word Count ↓', short: '📐 Words ↓' },
+    { id: 'grouped', label: '📚 Grouped', short: '📚 Grouped' },
+    { id: 'interleaved', label: '🔀 Interleaved', short: '🔀 Interleaved' },
+    { id: 'progressive', label: '📈 Progressive', short: '📈 Progressive' },
+    { id: 'weakness', label: '🎯 Weakness-Focused', short: '🎯 Weakness' },
+    { id: 'random', label: '🎲 Randomised', short: '🎲 Random' },
+    { id: 'standard', label: '⚡ Classic Order', short: '⚡ Classic' }
+  ];
+
+  const STRUCTURE_KEYWORD_RE = /\b(classification|classifications|grading|grade|grades|stage|stages|staging|type|types|subtype|subtypes|criteria|diagnostic|features|algorithm|step|steps|protocol|management|complication|complications|indication|indications|contraindication|contraindications|etiology|causes|triad|score|scale|phase|phases|sequence|hinchey|forrest|child|pugh|nyha|killip|fontaine|lauren|borrmann|gustilo|rockall|glasgow|balthazar|ranson|curb|apgar|duke|wells|todd)\b/i;
+  const SEQ_ITEM_RE = /^\s*(grade|stage|type|class|phase|step|group|category|tier)\s*([ivx0-9a-d]+)\b|^\s*([ivx]+|\d+)[\).:\-\s]/i;
+
+  function analyzeNoteStructures(noteContent, noteTitle) {
+    const clozeMeta = new Map();
+    const groups = new Map();
+    if (!noteContent) return { clozeMeta, groups };
+
+    const div = document.createElement('div');
+    div.innerHTML = noteContent;
+    const allNodes = Array.from(div.querySelectorAll('h1, h2, h3, p, ul, ol, table, blockquote, span.cloze'));
+    let lastH1 = '', lastH2 = '', lastH3 = '', lastLeadP = '';
+    const containerIds = new WeakMap();
+    let nextContainerSeq = 1;
+    function getContainerId(el) {
+      if (!containerIds.has(el)) containerIds.set(el, nextContainerSeq++);
+      return containerIds.get(el);
+    }
+
+    for (const node of allNodes) {
+      const tag = node.tagName;
+      if (tag === 'H1') { lastH1 = node.textContent.trim(); lastH2 = ''; lastH3 = ''; lastLeadP = ''; continue; }
+      if (tag === 'H2') { lastH2 = node.textContent.trim(); lastH3 = ''; lastLeadP = ''; continue; }
+      if (tag === 'H3') { lastH3 = node.textContent.trim(); lastLeadP = ''; continue; }
+      if (tag === 'P' || tag === 'BLOCKQUOTE') {
+        const txt = node.textContent.trim();
+        if (!node.querySelector('span.cloze') && txt.length > 0 && txt.length < 140) {
+          if (txt.endsWith(':') || node.querySelector('b, strong') || STRUCTURE_KEYWORD_RE.test(txt)) {
+            lastLeadP = txt.replace(/:\s*$/, '');
+          }
+        }
+        continue;
+      }
+      if (tag !== 'SPAN') continue;
+      const cNum = String(node.getAttribute('data-c') || '');
+      if (!cNum) continue;
+      const words = (node.textContent || '').trim().split(/\s+/).filter(Boolean).length;
+      const headingPath = [lastH1, lastH2, lastH3].filter(Boolean).join(' › ');
+      const sectionLabel = lastLeadP || lastH3 || lastH2 || lastH1 || noteTitle || 'General';
+      const listEl = node.closest('ul, ol');
+      const tableEl = node.closest('table');
+
+      let containerKey = null;
+      let structureLabel = sectionLabel;
+      let isListStructure = false;
+
+      if (listEl) {
+        containerKey = `list_${getContainerId(listEl)}`;
+        const prevP = listEl.previousElementSibling;
+        if (prevP && /^(P|H1|H2|H3|BLOCKQUOTE)$/i.test(prevP.nodeName)) {
+          const pTxt = prevP.textContent.trim().replace(/:\s*$/, '');
+          if (pTxt && pTxt.length < 140) structureLabel = pTxt;
+        }
+        isListStructure = true;
+      } else if (tableEl) {
+        containerKey = `table_${getContainerId(tableEl)}`;
+        const prevP = tableEl.previousElementSibling;
+        if (prevP && /^(P|H1|H2|H3|BLOCKQUOTE)$/i.test(prevP.nodeName)) {
+          const pTxt = prevP.textContent.trim().replace(/:\s*$/, '');
+          if (pTxt && pTxt.length < 140) structureLabel = pTxt;
+        }
+        isListStructure = true;
+      } else {
+        const blk = node.closest('p, div, blockquote') || node.parentElement;
+        const blkText = blk ? blk.textContent.trim() : '';
+        if ((STRUCTURE_KEYWORD_RE.test(sectionLabel) || SEQ_ITEM_RE.test(blkText)) && (headingPath || lastLeadP)) {
+          containerKey = `sec_${headingPath}__${lastLeadP}`;
+          isListStructure = true;
+        }
+      }
+
+      if (!clozeMeta.has(cNum)) {
+        clozeMeta.set(cNum, {
+          answerWordCount: words,
+          slotCount: 1,
+          parentHeading: headingPath || lastLeadP || noteTitle || 'General',
+          containerKey,
+          structureLabel
+        });
+      } else {
+        const existing = clozeMeta.get(cNum);
+        existing.answerWordCount += words;
+        existing.slotCount += 1;
+      }
+
+      if (containerKey && isListStructure) {
+        if (!groups.has(containerKey)) groups.set(containerKey, { key: containerKey, label: structureLabel, clozeNums: [] });
+        const g = groups.get(containerKey);
+        if (!g.clozeNums.includes(cNum)) g.clozeNums.push(cNum);
+      }
+    }
+
+    for (const [k, g] of Array.from(groups.entries())) {
+      if (g.clozeNums.length < 2) groups.delete(k);
+    }
+    return { clozeMeta, groups };
+  }
+
+  function analyzeAdaptiveReview(cardList) {
+    const now = Date.now();
+    const notesMap = (state.pack && state.pack.notes) || {};
+    const noteCache = new Map();
+    const metaByCardId = new Map();
+    const failCountByCard = new Map();
+    for (const r of (state.reviews || [])) {
+      if (r && r.cardId && r.grade <= 2) {
+        failCountByCard.set(r.cardId, (failCountByCard.get(r.cardId) || 0) + (r.grade === 1 ? 2 : 1));
+      }
+    }
+    const conceptKeys = new Set();
+    const groupCardBuckets = new Map();
+    let easyCount = 0, mediumCount = 0, hardCount = 0;
+
+    for (const c of cardList) {
+      const note = notesMap[c.noteId];
+      if (!noteCache.has(c.noteId)) {
+        noteCache.set(c.noteId, analyzeNoteStructures(note ? note.content : '', note ? note.title : ''));
+      }
+      const analysis = noteCache.get(c.noteId);
+      const cMeta = analysis.clozeMeta.get(String(c.clozeNum)) || {
+        answerWordCount: 1, slotCount: 1, parentHeading: (note && note.title) || 'General',
+        containerKey: null, structureLabel: (note && note.title) || 'General'
+      };
+      const elapsed = c.lastReview ? Math.max(0, (now - c.lastReview) / 86400000) : 0;
+      const s = c.stability && c.stability > 0 ? c.stability : 1;
+      const r = (c.lastReview && window.NoteRecallFSRS) ? window.NoteRecallFSRS.retrievability(elapsed, s) : 1;
+      const lapses = c.lapses || 0;
+      const diff = c.difficulty || 0;
+      const histFails = failCountByCard.get(c.id) || 0;
+
+      const weaknessScore = (lapses * 3) + histFails + (1 - r) * 10 + (diff > 6.5 ? (diff - 6.5) : 0);
+      const complexityScore = cMeta.answerWordCount + (diff * 0.8) + (lapses * 2) + ((1 - r) * 8);
+
+      let momentumTier = 'medium';
+      if (lapses >= 1 || diff >= 7.2 || r < 0.80 || cMeta.answerWordCount >= 12) {
+        momentumTier = 'hard';
+        hardCount++;
+      } else if (lapses === 0 && (c.state === 'new' ? cMeta.answerWordCount <= 4 : (diff <= 5.2 && r >= 0.86))) {
+        momentumTier = 'easy';
+        easyCount++;
+      } else {
+        mediumCount++;
+      }
+
+      const topicKey = `${c.noteId}::${cMeta.parentHeading}`;
+      conceptKeys.add(topicKey);
+
+      let structureGroupId = null;
+      if (cMeta.containerKey && analysis.groups.has(cMeta.containerKey)) {
+        structureGroupId = `${c.noteId}::${cMeta.containerKey}`;
+        if (!groupCardBuckets.has(structureGroupId)) {
+          const gInfo = analysis.groups.get(cMeta.containerKey);
+          groupCardBuckets.set(structureGroupId, {
+            id: structureGroupId, noteId: c.noteId, label: gInfo.label, cards: []
+          });
+        }
+        groupCardBuckets.get(structureGroupId).cards.push(c);
+      }
+
+      metaByCardId.set(c.id, {
+        answerWordCount: cMeta.answerWordCount,
+        slotCount: cMeta.slotCount,
+        parentHeading: cMeta.parentHeading,
+        structureGroupId,
+        topicKey,
+        weaknessScore,
+        complexityScore,
+        momentumTier
+      });
+    }
+
+    const listGroups = Array.from(groupCardBuckets.values()).filter(g => g.cards.length >= 2);
+    return {
+      metaByCardId,
+      listGroups,
+      stats: {
+        individualCount: cardList.length,
+        groupedConceptsCount: conceptKeys.size,
+        consolidatedListsCount: listGroups.length,
+        easyCount, mediumCount, hardCount
+      }
+    };
+  }
+
+  function buildMomentumSequence(cardList, metaByCardId) {
+    const easy = [], med = [], hard = [];
+    for (const c of cardList) {
+      const tier = (metaByCardId.get(c.id) || {}).momentumTier || 'medium';
+      if (tier === 'easy') easy.push(c);
+      else if (tier === 'hard') hard.push(c);
+      else med.push(c);
+    }
+    const result = [];
+    while (result.length < 5 && (easy.length > 0 || med.length > 0)) {
+      result.push(easy.length > 0 ? easy.shift() : med.shift());
+    }
+    const cooldown = [];
+    while (cooldown.length < 3 && (easy.length > 0 || med.length > 0)) {
+      cooldown.push(easy.length > 0 ? easy.pop() : med.pop());
+    }
+    let smoothRun = 0;
+    while (easy.length > 0 || med.length > 0 || hard.length > 0) {
+      if (hard.length > 0 && (smoothRun >= 2 || (easy.length === 0 && med.length === 0))) {
+        result.push(hard.shift());
+        smoothRun = 0;
+      } else if (easy.length > 0 || med.length > 0) {
+        result.push(med.length > 0 && smoothRun % 2 === 1 ? med.shift() : (easy.length > 0 ? easy.shift() : med.shift()));
+        smoothRun++;
+      }
+    }
+    return [...result, ...cooldown];
+  }
+
+  function reorderCardsByAdaptiveMode(cardList, mode, options = {}) {
+    if (!cardList || cardList.length === 0) return [];
+    if (mode === 'standard') return [...cardList];
+    const { metaByCardId, listGroups } = analyzeAdaptiveReview(cardList);
+    const getM = (c) => metaByCardId.get(c.id) || { answerWordCount: 1, complexityScore: 1, weaknessScore: 0, topicKey: c.noteId, structureGroupId: null, slotCount: 1 };
+    let ordered = [...cardList];
+
+    if (mode === 'wordCountAsc') {
+      ordered.sort((a, b) => (getM(a).answerWordCount - getM(b).answerWordCount) || ((a.due || 0) - (b.due || 0)));
+    } else if (mode === 'wordCountDesc') {
+      ordered.sort((a, b) => (getM(b).answerWordCount - getM(a).answerWordCount) || ((a.due || 0) - (b.due || 0)));
+    } else if (mode === 'progressive') {
+      ordered.sort((a, b) => (getM(a).complexityScore - getM(b).complexityScore) || ((a.due || 0) - (b.due || 0)));
+    } else if (mode === 'weakness') {
+      ordered.sort((a, b) => (getM(b).weaknessScore - getM(a).weaknessScore) || ((a.due || 0) - (b.due || 0)));
+    } else if (mode === 'random') {
+      for (let i = ordered.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [ordered[i], ordered[j]] = [ordered[j], ordered[i]];
+      }
+    } else if (mode === 'grouped' || mode === 'listAware') {
+      const buckets = new Map();
+      for (const c of ordered) {
+        const m = getM(c);
+        const key = (mode === 'listAware' && m.structureGroupId) ? m.structureGroupId : m.topicKey;
+        if (!buckets.has(key)) buckets.set(key, []);
+        buckets.get(key).push(c);
+      }
+      ordered = [];
+      for (const grp of buckets.values()) {
+        grp.sort((a, b) => (a.clozeNum || 0) - (b.clozeNum || 0));
+        ordered.push(...grp);
+      }
+    } else if (mode === 'interleaved') {
+      const byTopic = new Map();
+      for (const c of ordered) {
+        const key = getM(c).topicKey;
+        if (!byTopic.has(key)) byTopic.set(key, []);
+        byTopic.get(key).push(c);
+      }
+      const queues = Array.from(byTopic.values());
+      const interleaved = [];
+      let idx = 0;
+      while (interleaved.length < ordered.length) {
+        let added = false;
+        for (const q of queues) {
+          if (idx < q.length) { interleaved.push(q[idx]); added = true; }
+        }
+        if (!added) break;
+        idx++;
+      }
+      ordered = interleaved;
+    } else if (mode === 'momentum') {
+      ordered = buildMomentumSequence(ordered, metaByCardId);
+    }
+
+    const wantConsolidated = options.includeConsolidatedLists !== undefined ? options.includeConsolidatedLists : (mode === 'listAware');
+    const preventDup = options.preventDuplicateListExposure !== false;
+    if (wantConsolidated && listGroups.length > 0 && (mode === 'listAware' || options.forceConsolidated === true)) {
+      const consolidated = [];
+      for (const lg of listGroups) {
+        const allNativeList = lg.cards.every(c => getM(c).slotCount > 1);
+        if (preventDup && allNativeList) continue;
+        const rep = lg.cards[0];
+        consolidated.push({
+          ...rep,
+          id: `consolidated_${lg.id}`,
+          isConsolidatedList: true,
+          consolidatedGroup: {
+            id: lg.id,
+            title: lg.label,
+            noteId: lg.noteId,
+            clozeNums: lg.cards.map(c => c.clozeNum),
+            cardCount: lg.cards.length
+          }
+        });
+      }
+      if (consolidated.length > 0) ordered = [...ordered, ...consolidated];
+    }
+    return ordered;
+  }
+
+  function applyLiveMomentumBuffer(queueArr) {
+    if (state.adaptiveMode !== 'momentum' || queueArr.length < 2) return queueArr;
+    const { metaByCardId } = analyzeAdaptiveReview(queueArr.slice(0, 12));
+    const firstTier = (metaByCardId.get(queueArr[0].id) || {}).momentumTier;
+    if (firstTier !== 'hard') return queueArr;
+    const smoothIdx = queueArr.findIndex((c, idx) => {
+      if (idx === 0 || idx > 10 || c.isConsolidatedList) return false;
+      const t = (metaByCardId.get(c.id) || {}).momentumTier;
+      return t === 'easy' || t === 'medium';
+    });
+    if (smoothIdx > 0) {
+      const next = [...queueArr];
+      const [picked] = next.splice(smoothIdx, 1);
+      next.unshift(picked);
+      return next;
+    }
+    return queueArr;
+  }
+
+  function buildConsolidatedListHTML(html, clozeNums, revealed, hintLevel, titleFallback) {
+    const div = document.createElement('div');
+    div.innerHTML = html || '';
+    const targetSet = new Set((clozeNums || []).map(String));
+    div.querySelectorAll('span.cloze').forEach(span => {
+      const dataC = String(span.getAttribute('data-c'));
+      if (targetSet.has(dataC)) {
+        span.classList.add('cloze-target');
+        span.style.cursor = 'pointer';
+        if (!revealed) {
+          span.classList.add('cloze-hidden');
+          if (hintLevel === 0) {
+            span.textContent = '[···]';
+          } else {
+            const words = span.textContent.trim().split(/\s+/).filter(Boolean);
+            span.textContent = '[' + words.map((w, i) => (hintLevel >= 1 + i ? w.charAt(0) + '···' : '···')).join(' ') + ']';
+          }
+        } else {
+          span.classList.add('cloze-revealed');
+        }
+      } else {
+        span.classList.add('cloze-revealed');
+      }
+    });
+    const allTargets = Array.from(div.querySelectorAll('.cloze-target'));
+    if (!allTargets.length) return { promptHtml: titleFallback || null, targetHtml: div.innerHTML };
+    const firstList = allTargets[0].closest('ul, ol');
+    if (firstList && allTargets.every(t => t.closest('ul, ol') === firstList)) {
+      const clonedList = firstList.cloneNode(false);
+      Array.from(firstList.querySelectorAll('li')).forEach(li => {
+        const cli = li.cloneNode(true);
+        if (cli.querySelector('.cloze-target')) cli.classList.add('spotlight-target');
+        clonedList.appendChild(cli);
+      });
+      const prevP = firstList.previousElementSibling;
+      const promptHtml = (prevP && /^(P|H1|H2|H3|BLOCKQUOTE)$/i.test(prevP.nodeName)) ? prevP.innerHTML : (titleFallback || null);
+      return { promptHtml, targetHtml: clonedList.outerHTML };
+    }
+    const isBlock = (el) => el && /^(P|LI|TR|H1|H2|H3|BLOCKQUOTE|PRE|DIV)$/i.test(el.nodeName);
+    const blocks = [];
+    allTargets.forEach(sp => {
+      let blk = sp.parentElement;
+      while (blk && blk !== div && !isBlock(blk)) blk = blk.parentElement;
+      if (!blk || blk === div) blk = sp;
+      if (!blocks.includes(blk)) blocks.push(blk);
+    });
+    return { promptHtml: titleFallback || null, targetHtml: blocks.map(b => b.outerHTML).join('') };
+  }
+
   // ── Review Session Launcher ──────────────────────────────────
   function startReview(scopePath) {
     enterFullscreen();
@@ -621,25 +1020,35 @@
       return;
     }
 
-    state.scopeTotalCards = candidateCards.length;
     state.completedInScope = 0;
 
     if (state.reviewOrder === 'folder') {
-      // Group by distinct folder path
       const groupMap = new Map();
       candidateCards.forEach(c => {
         const p = (c.folderPath || ['Uncategorized']).join(' > ');
         if (!groupMap.has(p)) groupMap.set(p, []);
         groupMap.get(p).push(c);
       });
-      state.folderGroups = Array.from(groupMap.entries()).map(([path, cards]) => ({ folderPath: path, cards }));
+      state.folderGroups = Array.from(groupMap.entries()).map(([path, cards]) => ({
+        folderPath: path,
+        cards: reorderCardsByAdaptiveMode(cards, state.adaptiveMode, {
+          includeConsolidatedLists: state.includeConsolidatedLists,
+          preventDuplicateListExposure: state.preventDuplicateListExposure,
+          forceConsolidated: state.adaptiveMode === 'listAware' || !!state.includeConsolidatedLists
+        })
+      }));
       state.folderQueueIndex = 0;
       state.reviewQueue = [...state.folderGroups[0].cards];
+      state.scopeTotalCards = state.folderGroups.reduce((sum, g) => sum + g.cards.length, 0);
     } else {
-      // Mixed: interleave / shuffle
       state.folderGroups = [];
       state.folderQueueIndex = 0;
-      state.reviewQueue = [...candidateCards].sort(() => Math.random() - 0.5);
+      state.reviewQueue = reorderCardsByAdaptiveMode(candidateCards, state.adaptiveMode, {
+        includeConsolidatedLists: state.includeConsolidatedLists,
+        preventDuplicateListExposure: state.preventDuplicateListExposure,
+        forceConsolidated: state.adaptiveMode === 'listAware' || !!state.includeConsolidatedLists
+      });
+      state.scopeTotalCards = state.reviewQueue.length;
     }
 
     launchActiveCard();
@@ -845,7 +1254,18 @@
     const headingPillText = topicHeading ? `📌 ${topicHeading}` : (card.folderPath && card.folderPath.length > 0 ? `📁 ${card.folderPath.join(' ➔ ')}` : `📌 ${note.title}`);
 
     let recallHtml = '';
-    if (state.focusMode === 'isolated') {
+    if (card.isConsolidatedList && card.consolidatedGroup) {
+      const cons = buildConsolidatedListHTML(
+        note.content,
+        card.consolidatedGroup.clozeNums,
+        state.revealed,
+        state.hintLevel,
+        card.consolidatedGroup.title
+      );
+      recallHtml = cons.promptHtml
+        ? `<div class="isolated-prompt"><span class="isolated-prompt-label">🧩 List Reconstruction (${card.consolidatedGroup.cardCount} items)</span>${cons.promptHtml}</div><div class="isolated-content">${cons.targetHtml}</div>`
+        : `<div class="isolated-content">${cons.targetHtml}</div>`;
+    } else if (state.focusMode === 'isolated') {
       const iso = buildIsolatedRecallHTML(
         note.content,
         card.clozeNum,
@@ -963,6 +1383,9 @@
             </span>
           </div>
           <div style="display:flex; gap:6px; align-items:center;">
+            <select id="mobileAdaptiveSelect" onchange="window.NoteRecallMobile.switchAdaptiveModeInSession(this.value)" style="background:var(--bg-secondary); color:var(--text-primary); border:1px solid var(--border); border-radius:7px; padding:3px 6px; font-size:11px; font-weight:600; max-width:115px;" title="Switch review order live">
+              ${ADAPTIVE_MODES.map(m => `<option value="${m.id}" ${state.adaptiveMode === m.id ? 'selected' : ''}>${m.short}</option>`).join('')}
+            </select>
             <button id="btnFocusMode" class="btn btn-secondary" onclick="window.NoteRecallMobile.toggleFocusMode()" style="font-size: 11px; padding: 4px 8px;" title="Toggle Isolated Focus / Full Note">
               ${state.focusMode === 'isolated' ? '🎯 Focus' : '📄 Note'}
             </button>
@@ -1391,19 +1814,22 @@
       hintLevel: state.hintLevel
     };
 
-    // Record review log in IndexedDB
-    const reviewEntry = {
-      cardId: card.id,
-      grade: effectiveGrade,
-      timestamp: Date.now(),
-      latencyMs: Math.round((state.recallLatencySec || 1) * 1000),
-      hintUsed: state.hintLevel > 0,
-      packId: state.pack.packId
-    };
-    const logId = await window.NoteRecallDB.appendReview(reviewEntry);
-    state.lastActionSnapshot.logId = logId;
-    state.reviews.push(reviewEntry);
-    triggerBackgroundSync();
+    const isConsolidated = !!card.isConsolidatedList;
+    if (!isConsolidated) {
+      // Record review log in IndexedDB
+      const reviewEntry = {
+        cardId: card.id,
+        grade: effectiveGrade,
+        timestamp: Date.now(),
+        latencyMs: Math.round((state.recallLatencySec || 1) * 1000),
+        hintUsed: state.hintLevel > 0,
+        packId: state.pack.packId
+      };
+      const logId = await window.NoteRecallDB.appendReview(reviewEntry);
+      state.lastActionSnapshot.logId = logId;
+      state.reviews.push(reviewEntry);
+      triggerBackgroundSync();
+    }
 
     // Queue Progression
     const againGap = (state.pack.settings && state.pack.settings.againGap) || 5;
@@ -1413,9 +1839,13 @@
       state.reviewQueue.shift();
       const insertIdx = Math.min(againGap, state.reviewQueue.length);
       state.reviewQueue.splice(insertIdx, 0, card);
+      state.reviewQueue = applyLiveMomentumBuffer(state.reviewQueue);
     } else {
       // Completed successfully in this session
       state.reviewQueue.shift();
+      if (effectiveGrade === 2) {
+        state.reviewQueue = applyLiveMomentumBuffer(state.reviewQueue);
+      }
       state.completedInScope++;
     }
 
@@ -1905,6 +2335,26 @@
     setOrder: (order) => {
       state.reviewOrder = order;
       renderHome();
+    },
+    setAdaptiveMode: (mode) => {
+      state.adaptiveMode = mode;
+      localStorage.setItem('nr_pwa_adaptive_mode', mode);
+      renderHome();
+    },
+    switchAdaptiveModeInSession: (mode) => {
+      state.adaptiveMode = mode;
+      localStorage.setItem('nr_pwa_adaptive_mode', mode);
+      if (state.reviewQueue.length > 1) {
+        const active = state.reviewQueue[0];
+        const rest = state.reviewQueue.slice(1);
+        const indiv = rest.filter(c => !c.isConsolidatedList);
+        const cons = rest.filter(c => c.isConsolidatedList);
+        state.reviewQueue = [active, ...reorderCardsByAdaptiveMode(indiv, mode, { includeConsolidatedLists: false }), ...cons];
+      }
+      const sel = document.getElementById('mobileAdaptiveSelect');
+      if (sel) sel.value = mode;
+      const found = ADAPTIVE_MODES.find(m => m.id === mode);
+      showToast(`🎛️ Switched to ${found ? found.label : mode}`);
     },
     continueToNextFolder: () => {
       const nextGroup = state.folderGroups[state.folderQueueIndex];
