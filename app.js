@@ -473,7 +473,8 @@
     const tree = buildFolderTree();
     if (!tree) return renderEmptyState();
 
-    const reviewedCount = getReviewedCardIds().size;
+    const reviewedSet = getReviewedCardIds();
+    const reviewedCount = reviewedSet.size;
     const totalCount = state.pack.cards.length;
     const remainingCount = totalCount - reviewedCount;
     const pct = totalCount > 0 ? Math.round((reviewedCount / totalCount) * 100) : 0;
