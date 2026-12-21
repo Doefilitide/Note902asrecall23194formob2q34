@@ -2393,10 +2393,8 @@
       state.timerInterval = null;
     }
     state.activeCard = null;
-    requestAnimationFrame(() => {
-      renderHome();
-      exitFullscreen();
-    });
+    renderHome();
+    setTimeout(exitFullscreen, 0);
   }
 
   // ── Public API for UI bindings ───────────────────────────────
