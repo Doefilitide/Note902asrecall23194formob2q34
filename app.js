@@ -25,6 +25,8 @@
     includeConsolidatedLists: true,
     preventDuplicateListExposure: true,
     focusMode: 'isolated',    // 'isolated' (Card Focus) or 'full' (Full Note)
+    instantJump: localStorage.getItem('nr_pwa_instant_jump') !== 'false', // Instant snap vs smooth scroll in Note mode
+    hideCardNumbers: localStorage.getItem('nr_pwa_hide_counts') !== 'false', // Hide X/Y card numbering during review
     currentScopePath: null,   // Folder path string being studied, or null for all
     folderQueueIndex: 0,      // Index in folder-by-folder progression
     folderGroups: [],         // Array of { folderPath, cards }
@@ -527,6 +529,10 @@
               ${ADAPTIVE_MODES.map(m => `<option value="${m.id}" ${state.adaptiveMode === m.id ? 'selected' : ''}>${m.label}</option>`).join('')}
             </select>
           </div>
+          <label style="display:flex; align-items:center; justify-content:space-between; font-size:11.5px; color:var(--text-secondary); cursor:pointer; padding:2px 0;">
+            <span>Hide card count (e.g. 14/42) during review</span>
+            <input type="checkbox" ${state.hideCardNumbers ? 'checked' : ''} onchange="window.NoteRecallMobile.toggleHideCardNumbers(this.checked)" />
+          </label>
           ${(() => {
             const pendingCards = state.pack.cards.filter(c => !reviewedSet.has(c.id));
             if (pendingCards.length === 0) return '';
@@ -1312,19 +1318,32 @@
     renderReviewCard();
   }
 
-  function smoothScrollToTarget(container, targetEl) {
+  function toggleInstantJump() {
+    state.instantJump = !state.instantJump;
+    localStorage.setItem('nr_pwa_instant_jump', state.instantJump ? 'true' : 'false');
+    const btn = document.getElementById('btnJumpMode');
+    if (btn) btn.textContent = state.instantJump ? '⚡ Jump' : '📜 Scroll';
+    showToast(state.instantJump ? '⚡ Instant Jump ON (zero scroll lag)' : '📜 Smooth Scroll ON');
+  }
+
+  function smoothScrollToTarget(container, targetEl, smooth = !state.instantJump) {
     if (!container || !targetEl) return;
     const containerRect = container.getBoundingClientRect();
     const targetRect = targetEl.getBoundingClientRect();
     const currentScroll = container.scrollTop;
     const targetOffset = (targetRect.top - containerRect.top) + currentScroll;
     const targetCenter = targetOffset - (containerRect.height / 2) + (targetRect.height / 2);
-    const finalScroll = Math.max(0, Math.min(targetCenter, container.scrollHeight - container.clientHeight));
+    const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight);
+    const finalScroll = Math.max(0, Math.min(targetCenter, maxScroll));
 
-    container.scrollTo({
-      top: finalScroll,
-      behavior: 'smooth'
-    });
+    if (!smooth) {
+      container.scrollTop = finalScroll;
+    } else {
+      container.scrollTo({
+        top: finalScroll,
+        behavior: 'smooth'
+      });
+    }
   }
 
   // ── In-Session Card Rendering ─────────────────────────────────
@@ -1389,7 +1408,7 @@
       const progressText = document.querySelector('.review-progress-text');
       if (progressText) {
         progressText.innerHTML = `
-          <span>${done} / ${total} done</span>
+          ${state.hideCardNumbers ? '' : `<span>${done} / ${total} done</span>`}
           <span id="reviewTimerBadgeEl" class="review-timer-badge ${state.timeLeft <= 5 && state.currentTimerSec > 0 ? 'urgent' : ''}" onclick="window.NoteRecallMobile.openTimerSettings()" title="Tap to configure timer">
             ${state.timerEnabled && state.currentTimerSec > 0 ? `⏱ <span id="timerSecondsText">${state.timeLeft}</span>s${state.isAdaptive ? ` <span class="flow-badge">⚡ Flow ${state.currentTimerSec}s</span>` : ''}` : '⏱ Off'}
           </span>
@@ -1409,6 +1428,9 @@
 
       const focusBtn = document.getElementById('btnFocusMode');
       if (focusBtn) focusBtn.textContent = state.focusMode === 'isolated' ? '🎯 Focus' : '📄 Note';
+
+      const jumpBtn = document.getElementById('btnJumpMode');
+      if (jumpBtn) jumpBtn.textContent = state.instantJump ? '⚡ Jump' : '📜 Scroll';
 
       const fullBtn = document.getElementById('btnFullscreen');
       if (fullBtn) fullBtn.textContent = isAppFullscreen() ? '✕ Full' : '⛶ Full';
@@ -1443,17 +1465,21 @@
         });
       }
 
-      // In isolated card focus: stay firmly centered at top of card (zero scroll jump down)
-      // In full note mode: smoothly center directly on the target cloze in the note with zero jitter
+      // In isolated card focus: stay centered at top of card
+      // In full note mode: jump (or smooth-scroll) directly to target cloze after layout settles
       if (state.focusMode === 'isolated') {
         existingArea.scrollTop = 0;
       } else {
-        requestAnimationFrame(() => {
+        const snapNow = () => {
           const targetEl = existingContent.querySelector('.cloze-target');
-          if (targetEl) {
-            smoothScrollToTarget(existingArea, targetEl);
-          }
-        });
+          if (targetEl) smoothScrollToTarget(existingArea, targetEl, !state.instantJump);
+        };
+        if (state.instantJump) {
+          snapNow();
+          requestAnimationFrame(snapNow);
+        } else {
+          requestAnimationFrame(() => requestAnimationFrame(snapNow));
+        }
       }
       return;
     }
@@ -1465,7 +1491,7 @@
         <div class="review-header">
           <button class="btn btn-icon" onclick="window.NoteRecallMobile.closeReview()" title="Back to folders">✕</button>
           <div class="review-progress-text">
-            <span>${done} / ${total} done</span>
+            ${state.hideCardNumbers ? '' : `<span>${done} / ${total} done</span>`}
             <span id="reviewTimerBadgeEl" class="review-timer-badge ${state.timeLeft <= 5 && state.currentTimerSec > 0 ? 'urgent' : ''}" onclick="window.NoteRecallMobile.openTimerSettings()" title="Tap to configure timer">
               ${state.timerEnabled && state.currentTimerSec > 0 ? `⏱ <span id="timerSecondsText">${state.timeLeft}</span>s${state.isAdaptive ? ` <span class="flow-badge">⚡ Flow ${state.currentTimerSec}s</span>` : ''}` : '⏱ Off'}
             </span>
@@ -1476,6 +1502,9 @@
             </select>
             <button id="btnFocusMode" class="btn btn-secondary" onclick="window.NoteRecallMobile.toggleFocusMode()" style="font-size: 11px; padding: 4px 8px;" title="Toggle Isolated Focus / Full Note">
               ${state.focusMode === 'isolated' ? '🎯 Focus' : '📄 Note'}
+            </button>
+            <button id="btnJumpMode" class="btn btn-secondary" onclick="window.NoteRecallMobile.toggleInstantJump()" style="font-size: 11px; padding: 4px 7px;" title="Toggle Instant Jump vs Smooth Scroll in Note mode">
+              ${state.instantJump ? '⚡ Jump' : '📜 Scroll'}
             </button>
             <button id="btnFullscreen" class="btn btn-secondary" onclick="window.NoteRecallMobile.toggleFullscreen()" style="font-size: 11px; padding: 4px 8px;" title="Dock browser address bar & toggle Fullscreen">
               ${isAppFullscreen() ? '✕ Full' : '⛶ Full'}
@@ -1527,15 +1556,16 @@
       if (state.focusMode === 'isolated') {
         cardArea.scrollTop = 0;
       } else {
-        requestAnimationFrame(() => {
+        const snapFirst = () => {
           const targetEl = cardArea.querySelector('.cloze-target');
-          if (targetEl) {
-            smoothScrollToTarget(cardArea, targetEl);
-            targetEl.classList.remove('mode-switch-focus');
-            void targetEl.offsetWidth;
-            targetEl.classList.add('mode-switch-focus');
-          }
-        });
+          if (targetEl) smoothScrollToTarget(cardArea, targetEl, !state.instantJump);
+        };
+        if (state.instantJump) {
+          snapFirst();
+          requestAnimationFrame(snapFirst);
+        } else {
+          requestAnimationFrame(() => requestAnimationFrame(snapFirst));
+        }
       }
     }
   }
@@ -2409,6 +2439,7 @@
     doGrade,
     undoLastGrade,
     toggleFocusMode,
+    toggleInstantJump,
     forceRefresh,
     syncWithHub: syncActiveReviewsWithHub,
     openTimerSettings,
@@ -2435,6 +2466,10 @@
       state.adaptiveMode = mode;
       localStorage.setItem('nr_pwa_adaptive_mode', mode);
       renderHome();
+    },
+    toggleHideCardNumbers: (val) => {
+      state.hideCardNumbers = !!val;
+      localStorage.setItem('nr_pwa_hide_counts', state.hideCardNumbers ? 'true' : 'false');
     },
     switchAdaptiveModeInSession: (mode) => {
       state.adaptiveMode = mode;
