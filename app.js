@@ -40,6 +40,7 @@
     timeLeft: 0,
     timerInterval: null,
     timerExpired: false,
+    timeSkip: localStorage.getItem('nr_pwa_timeskip') === 'true',
     adaptiveStep: 2,
     adaptiveMin: 5
   };
@@ -2256,11 +2257,16 @@
   function handleTimerExpired() {
     stopTimer();
     state.timerExpired = true;
+    if (state.timeSkip && state.reviewQueue.length > 1) {
+      skipCard();
+      showToast('⏭ TimeSkip! Moved to end');
+      return;
+    }
     if (state.isAdaptive) {
       state.currentTimerSec = Math.min(120, state.currentTimerSec + state.adaptiveStep);
     }
     doReveal();
-    showToast('⏱ Time expired! Answer revealed.');
+    showToast(state.timeSkip ? '⏱ Last card — answer revealed.' : '⏱ Time expired! Answer revealed.');
   }
 
   function startTimerForCard() {
@@ -2353,6 +2359,25 @@
           </p>
         </div>
 
+        <div style="padding:12px; background:rgba(255,255,255,0.03); border:1px solid var(--border); border-radius:10px; display:flex; flex-direction:column; gap:8px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; cursor:pointer;" onclick="window.NoteRecallMobile.toggleTimeSkip()">
+            <span style="font-size:13px; font-weight:700;">⏭ TimeSkip Mode</span>
+            <input type="checkbox" ${state.timeSkip ? 'checked' : ''} style="width:18px; height:18px; pointer-events:none;">
+          </div>
+          <p style="margin:0; font-size:11px; color:var(--text-secondary); line-height:1.4;">
+            Auto-skips unrevealed cards to the end of the queue when time runs out (last card auto-reveals).
+          </p>
+          <div style="display:grid; grid-template-columns: repeat(5, 1fr); gap:5px;">
+            ${[3, 5, 8, 10, 15].map(s => `
+              <button class="btn ${state.timeSkip && state.baseTimerSec === s ? 'btn-primary' : 'btn-secondary'}"
+                onclick="window.NoteRecallMobile.setTimeSkipDuration(${s})"
+                style="padding:6px 2px; font-size:11.5px; font-weight:700;">
+                ${s}s
+              </button>
+            `).join('')}
+          </div>
+        </div>
+
         <button class="btn btn-primary" onclick="document.getElementById('timerSettingsModal').remove()" style="padding:10px; font-size:14px; font-weight:700;">
           Done
         </button>
@@ -2384,6 +2409,30 @@
     if (document.getElementById('reviewCardArea')) {
       renderReviewCard();
     }
+  }
+
+  function toggleTimeSkip() {
+    state.timeSkip = !state.timeSkip;
+    localStorage.setItem('nr_pwa_timeskip', String(state.timeSkip));
+    if (state.timeSkip && (!state.baseTimerSec || state.baseTimerSec <= 0)) {
+      state.baseTimerSec = 5;
+      state.currentTimerSec = 5;
+      state.timerEnabled = true;
+      localStorage.setItem('nr_pwa_timer_sec', '5');
+    }
+    const m = document.getElementById('timerSettingsModal');
+    if (m) m.remove();
+    showToast(state.timeSkip ? `⏭ TimeSkip ON (${state.baseTimerSec}s)` : '⏭ TimeSkip OFF');
+    if (document.getElementById('reviewCardArea')) {
+      renderReviewCard();
+      startTimerForCard();
+    }
+  }
+
+  function setTimeSkipDuration(seconds) {
+    state.timeSkip = true;
+    localStorage.setItem('nr_pwa_timeskip', 'true');
+    setTimerDuration(seconds);
   }
 
   function promptHubConfig() {
@@ -2445,6 +2494,8 @@
     openTimerSettings,
     setTimerDuration,
     toggleAdaptiveFlow,
+    toggleTimeSkip,
+    setTimeSkipDuration,
     promptHubConfig,
     loadDiscoveredPack,
     dismissDiscoveredPack,
